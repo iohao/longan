@@ -342,11 +342,16 @@ fn render(conn: &Connection, paths: &Paths, project: &Project) -> AppResult<Stri
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let sync_executable = std::env::current_exe()
+        .ok()
+        .filter(|path| path.ends_with("Contents/MacOS/longan"))
+        .map_or_else(|| code("longan"), |path| code(&path.to_string_lossy()));
     let rendered = format!(
         include_str!("templates/project_guidance.md"),
         mode = code(project.skill_install_mode.as_str()),
         storage_root = code(&paths.root.to_string_lossy()),
         local_dir = code(&paths.local_dir().to_string_lossy()),
+        sync_executable = sync_executable,
         installations = installations,
         issues = issues,
     );

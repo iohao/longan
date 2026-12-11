@@ -1,4 +1,5 @@
 mod bootstrap;
+mod cli;
 mod commands;
 mod db;
 mod diagnostics;
@@ -15,6 +16,8 @@ use commands::AppState;
 use db::Db;
 use paths::Paths;
 use tauri::{Emitter, Manager};
+
+pub use cli::run_cli;
 
 const AUTO_UPDATE_CHECK_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
@@ -43,6 +46,9 @@ pub fn run() {
 
 fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     let bootstrap_config_file = bootstrap::config_file()?;
+    // Keep the CLI out of the database and project files while the desktop app is running.
+    let instance_lock = bootstrap::open_instance_lock(&bootstrap_config_file)?;
+    instance_lock.lock_shared()?;
     let (storage_root, bootstrap_warning) = match bootstrap::load_storage_root(&bootstrap_config_file)
     {
         Ok(root) => (root, None),

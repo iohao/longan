@@ -1,3 +1,4 @@
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,19 @@ pub fn config_file() -> AppResult<PathBuf> {
         AppError::Other("cannot resolve the operating system config directory".into())
     })?;
     Ok(config_dir.join(APP_CONFIG_DIR).join(CONFIG_FILE))
+}
+
+pub fn open_instance_lock(config_file: &Path) -> AppResult<File> {
+    let config_dir = config_file.parent().ok_or_else(|| {
+        AppError::Other("storage bootstrap config has no parent directory".into())
+    })?;
+    std::fs::create_dir_all(config_dir)?;
+    Ok(OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config_dir.join("instance.lock"))?)
 }
 
 pub fn default_storage_root() -> AppResult<PathBuf> {

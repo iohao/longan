@@ -35,6 +35,20 @@ Longan solves this problem with a one-stop experience for centralized skill stor
 
 ---
 
+## Sync from the command line on macOS
+
+After editing a registered skill in the central library, quit the desktop app and run the executable inside `longan.app`.
+
+```sh
+"/path/to/longan.app/Contents/MacOS/longan" sync /path/to/registered-project
+```
+
+The project directory defaults to the current directory. Longan reads the configured storage directory, which defaults to `~/.longan`.
+
+The command writes a JSON report with `created`, `updated`, `removed`, and `conflicts` to standard output. Exit status `0` means the sync ran to completion. Check `conflicts` for any skills that could not be synced. Runtime errors exit with `1`, and invalid arguments exit with `2`. Run `sync --help` for usage.
+
+---
+
 ## Skill Marketplace
 
 An intuitive skill discovery hub that removes the friction from finding and exploring Skills:

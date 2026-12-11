@@ -35,6 +35,20 @@ Longan 致力于解决这一痛点，提供了一站式的技能集中存储与�
 
 ---
 
+## 在 macOS 上通过命令行同步
+
+修改中央库中已登记的技能后，退出桌面版，直接运行 `longan.app` 内的可执行文件。
+
+```sh
+"/path/to/longan.app/Contents/MacOS/longan" sync /path/to/registered-project
+```
+
+省略项目路径时使用当前目录。同步读取 Longan 已配置的存储目录，默认为 `~/.longan`。
+
+命令向标准输出写入 JSON 报告，包含 `created`、`updated`、`removed` 和 `conflicts`。退出码 `0` 表示同步流程完成，需查看 `conflicts` 确认目标技能是否遇到冲突。运行失败返回 `1`，用法错误返回 `2`。运行 `sync --help` 可查看用法。
+
+---
+
 ## Skill 市场
 
 内置直观便捷的技能探索中心，打破技能寻找与发现的门槛：

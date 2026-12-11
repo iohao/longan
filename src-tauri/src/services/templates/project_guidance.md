@@ -9,6 +9,7 @@ when this project is synced. Keep project-specific instructions in AGENTS.md.
 - Installation mode: {mode}
 - Central storage directory: {storage_root}
 - Local skill authoring directory: {local_dir}
+- Sync executable: {sync_executable}
 
 The table below identifies installations managed by Longan. These rules do not
 claim ownership of other skills in this project. A configured skill that could
@@ -19,8 +20,12 @@ not be installed is listed under issues instead.
 1. Find its source directory in the table below and read the source SKILL.md.
 2. Make the requested changes in that source directory. A shared source can
    affect other projects that use the same skill.
-3. Use Longan to sync every project that needs the changes. Project copies
-   are independent files; editing them does not update the central library.
+3. With the desktop app closed, run `longan sync` from each registered project
+   root that needs the changes. Use the sync executable shown above in place of
+   `longan` if needed. You can also pass the project directory as an argument.
+   Check the JSON report for conflicts affecting the skill you edited.
+
+Project copies are independent files and receive updates from the central source.
 
 Do not overwrite a modified project copy to resolve a conflict. Preserve the
 user's changes and resolve the conflict in Longan. If the source is missing,
