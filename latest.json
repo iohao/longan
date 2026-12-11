@@ -1,0 +1,18 @@
+{
+  "version": "2.1.1",
+  "notes": "# Longan v2.1.1\n\nmacOS may block Longan the first time you open it. After moving `longan.app` to `/Applications`, verify that it came from this official release, open Terminal, and run the following command once:\n\n```bash\nsudo xattr -dr com.apple.quarantine \"/Applications/longan.app\"\n```\n\nOpen Longan again after the command completes.\n\n## Release notes\n\nLongan 2.1.1 lets you sync a registered project's skills from the terminal after editing them in the central library.\n\n### 1. Sync registered projects from the terminal\n\n- Quit the desktop app, then run `longan sync [PROJECT_DIR]`. Omit the directory to sync the current directory. On macOS, use the executable inside `longan.app`.\n- The command prints a JSON report of created, updated, and removed skills. Check `conflicts` for skills that could not be synced. Generated project guidance now includes the sync command and executable path.\n\n## 中文说明\n\nLongan 2.1.1 新增命令行同步功能。在中央技能库修改技能后，可以直接从终端同步已登记的项目。\n\n退出桌面应用后运行 `longan sync [PROJECT_DIR]`。省略目录时会同步当前目录。在 macOS 上，请使用 `longan.app` 内的可执行文件。命令会以 JSON 格式列出新增、更新和移除的技能，可通过 `conflicts` 字段查看未能同步的技能。自动生成的项目指南也会提供同步命令和可执行文件路径。\n\n**Full Changelog**: https://github.com/iohao/longan/compare/v2.1.0...v2.1.1",
+  "platforms": {
+    "darwin-aarch64": {
+      "url": "https://github.com/iohao/longan/releases/download/v2.1.1/longan-v2.1.1-macos-arm64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTc0tXY2QrWjZSdTlreW9jM0tQWk9kNjZIWHo4cFBnK0xZc2pYdnlnVU8xSEplaGMzUUptNmd3alJjRWs2T1RiaW9nUVlmdXVCbWJkVTVsd2I1ZGpFbVhEUWRSeFU3WUFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5MDUwCWZpbGU6bG9uZ2FuLmFwcC50YXIuZ3oJdmVyc2lvbjoyLjEuMQpjeFY3M3FDa1h1N2RiZ2dEcis2TXFzQzB0cGFDSzdZNXJpWDhzR3ovY3NnQldFczM1RkNsd3dOSGdBWjJOZExyQTRzbXgxMWl1Y05mdlpaWEJlUGVCUT09Cg=="
+    },
+    "darwin-x86_64": {
+      "url": "https://github.com/iohao/longan/releases/download/v2.1.1/longan-v2.1.1-macos-x64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTc0tXY2QrWjZSdTBGaDBVU0xkR1VFOGJ3REZJUGxEMXpjbWRhYXhyaGwrU3V3NG1wb215Umt5OGc0VmZ3VkNObEVqNXZGNFFyelNCNjRwZzZrclhTWlBib203V1M2VkE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5MzEyCWZpbGU6bG9uZ2FuLmFwcC50YXIuZ3oJdmVyc2lvbjoyLjEuMQphNUZPTEp3NkordG5Vdkk2eE9pVXBzWCtSWDdudW9kcy9pS1JTWHBBNlIzampjMGNRVmUxMk5yUzNoaUxzOGZtaG5McHE4MHVOUDNTMTVxUk9GWjJEUT09Cg=="
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/iohao/longan/releases/download/v2.1.1/longan-v2.1.1-windows-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTc0tXY2QrWjZSdTdJS3pDVnZWT2RoZWs3b2ZLTGpZZmhvWDZDZmVhMzdnaVJsR3JKM1VnZTFESFRIOFM0UzZibmZHQzMvNDhFelk2NmJBQlVMNVA5dUxWeHNFRlJmdndBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5Mjk4CWZpbGU6bG9uZ2FuXzIuMS4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjEuMQpGbHlLL0NmZjVRdjliMGEweWxiRERkQWZYa29VNS9MSjJIU0ZoNFU2THdlTDBEM0lwVjUyTFNaWmpFdC82VGgrVEVTM08vQ2F1WHE0OCtjUWRaZGlDQT09Cg=="
+    }
+  }
+}
