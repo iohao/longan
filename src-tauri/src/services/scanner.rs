@@ -244,18 +244,31 @@ fn parse_readme_desc(dir: &Path) -> Option<String> {
     None
 }
 
+fn local_target_exists(target: &Path) -> AppResult<bool> {
+    // A dangling symlink also occupies the destination.
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Inspect a user-picked folder and describe what a local import would do.
 /// Rejects folders that are neither a skill (SKILL.md) nor a collection.
-pub fn preview_local_import(paths: &Paths, src: &Path) -> AppResult<LocalSkillPreview> {
+pub fn preview_local_import(
+    paths: &Paths,
+    src: &Path,
+    target_dir_name: Option<&str>,
+) -> AppResult<LocalSkillPreview> {
     if !src.is_dir() {
         return Err(AppError::InvalidInput(format!("not a directory: {}", src.display())));
     }
-    let dir_name = src
+    let source_name = src
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .ok_or_else(|| AppError::InvalidInput("cannot resolve folder name".into()))?;
-    if dir_name.starts_with('.') {
-        return Err(AppError::InvalidInput(format!("hidden folder not allowed: {dir_name}")));
+    if source_name.starts_with('.') {
+        return Err(AppError::InvalidInput(format!("hidden folder not allowed: {source_name}")));
     }
     // Importing from inside the managed skills tree would copy onto itself.
     // Compare canonicalized paths so a symlinked source can't sidestep the check.
@@ -272,7 +285,12 @@ pub fn preview_local_import(paths: &Paths, src: &Path) -> AppResult<LocalSkillPr
         ));
     }
 
-    let conflict = paths.local_dir().join(&dir_name).exists();
+    let dir_name = match target_dir_name {
+        None => source_name,
+        Some(name) if validate::sanitize_link_name(name).as_deref() == Some(name) => name.to_owned(),
+        Some(_) => return Err(AppError::InvalidLocalDirName),
+    };
+    let conflict = local_target_exists(&paths.local_dir().join(&dir_name))?;
 
     if src.join("SKILL.md").is_file() {
         let (fm_name, fm_desc) = parse_skill_md(src);
@@ -307,28 +325,31 @@ pub fn preview_local_import(paths: &Paths, src: &Path) -> AppResult<LocalSkillPr
 }
 
 /// Copy a validated folder into `local/` and register it via rescan.
-pub fn import_local(conn: &Connection, paths: &Paths, src: &Path) -> AppResult<Skill> {
-    let preview = preview_local_import(paths, src)?;
+pub fn import_local(
+    conn: &Connection,
+    paths: &Paths,
+    src: &Path,
+    target_dir_name: Option<&str>,
+) -> AppResult<Skill> {
+    let preview = preview_local_import(paths, src, target_dir_name)?;
     if preview.conflict {
-        return Err(AppError::InvalidInput(format!(
-            "a local skill folder named '{}' already exists",
-            preview.dir_name
-        )));
+        return Err(AppError::LocalDirConflict(preview.dir_name));
     }
     paths.ensure_layout()?;
 
     // Stage on the target filesystem, then rename so a half-copied dir never registers.
     let target = paths.local_dir().join(&preview.dir_name);
-    let staging = paths.local_dir().join(format!(".staging-{}", preview.dir_name));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)?;
-    }
+    let temp = tempfile::Builder::new().prefix(".staging-").tempdir_in(paths.local_dir())?;
+    let staging = temp.path().join(&preview.dir_name);
     validate::copy_dir_safe(src, &staging, &[".git"], 0)?;
+    if local_target_exists(&target)? {
+        return Err(AppError::LocalDirConflict(preview.dir_name));
+    }
     std::fs::rename(&staging, &target)?;
 
     rescan(conn, paths)?;
-    repo::log_op(conn, "import_local", &format!("local/{}", preview.dir_name));
     let dir_path = format!("local/{}", preview.dir_name);
+    repo::log_op(conn, "import_local", &dir_path);
     repo::list_skills(conn)?
         .into_iter()
         .find(|s| s.dir_path == dir_path)
@@ -601,7 +622,7 @@ mod tests {
 
         let skill_src = tmp.path().join("my-skill");
         write_skill(&skill_src, "my-skill", "single");
-        let p = preview_local_import(&paths, &skill_src).unwrap();
+        let p = preview_local_import(&paths, &skill_src, None).unwrap();
         assert_eq!(p.kind, "skill");
         assert_eq!(p.name, "my-skill");
         assert!(!p.conflict);
@@ -609,19 +630,19 @@ mod tests {
         let coll_src = tmp.path().join("my-collection");
         write_skill(&coll_src.join("sub-a"), "sub-a", "a");
         write_skill(&coll_src.join("sub-b"), "sub-b", "b");
-        let p = preview_local_import(&paths, &coll_src).unwrap();
+        let p = preview_local_import(&paths, &coll_src, None).unwrap();
         assert_eq!(p.kind, "collection");
         assert_eq!(p.sub_skills, vec!["sub-a", "sub-b"]);
 
         // Existing dir with the same name flags a conflict.
         std::fs::create_dir_all(paths.local_dir().join("my-skill")).unwrap();
-        let p = preview_local_import(&paths, &skill_src).unwrap();
+        let p = preview_local_import(&paths, &skill_src, None).unwrap();
         assert!(p.conflict);
 
         // Plain folder without any SKILL.md is rejected.
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(preview_local_import(&paths, &empty).is_err());
+        assert!(preview_local_import(&paths, &empty, None).is_err());
     }
 
     #[test]
@@ -637,7 +658,7 @@ mod tests {
 
         let db = Db::open_in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
-        let skill = import_local(&conn, &paths, &src).unwrap();
+        let skill = import_local(&conn, &paths, &src, None).unwrap();
         assert_eq!(skill.name, "imported-skill");
         assert_eq!(skill.dir_path, "local/imported-skill");
         assert_eq!(skill.source_type, "local");
@@ -647,7 +668,103 @@ mod tests {
         assert!(!target.join(".git").exists());
 
         // Second import of the same folder name is rejected.
-        assert!(import_local(&conn, &paths, &src).is_err());
+        assert!(import_local(&conn, &paths, &src, None).is_err());
+    }
+
+    #[test]
+    fn import_local_can_resolve_conflict_without_changing_source_or_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(tmp.path().join("console"));
+        let src = tmp.path().join("source");
+        write_skill(&src, "declared-name", "description");
+        let original = std::fs::read(src.join("SKILL.md")).unwrap();
+        let existing = paths.local_dir().join("source");
+        write_skill(&existing, "other", "keep me");
+        assert!(preview_local_import(&paths, &src, None).unwrap().conflict);
+
+        let name = "我的 Skill-1_v2";
+        let preview = preview_local_import(&paths, &src, Some(name)).unwrap();
+        assert_eq!(preview.dir_name, name);
+        assert_eq!(preview.name, "declared-name");
+        assert!(!preview.conflict);
+
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let skill = import_local(&conn, &paths, &src, Some(name)).unwrap();
+        assert_eq!(skill.name, preview.name);
+        assert_eq!(skill.dir_path, format!("local/{name}"));
+        assert_eq!(std::fs::read(src.join("SKILL.md")).unwrap(), original);
+        assert_eq!(std::fs::read(paths.local_dir().join(name).join("SKILL.md")).unwrap(), original);
+        assert_eq!(parse_skill_md(&existing).0.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn import_local_uses_target_name_for_collection_and_unnamed_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(tmp.path().join("console"));
+        let src = tmp.path().join("collection");
+        let sub = src.join("child");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("SKILL.md"), "# No frontmatter").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+
+        let preview = preview_local_import(&paths, &src, Some("bundle")).unwrap();
+        assert_eq!(preview.name, "bundle");
+        assert_eq!(preview.sub_skills, vec!["child"]);
+        let collection = import_local(&conn, &paths, &src, Some("bundle")).unwrap();
+        assert_eq!(collection.name, "bundle");
+        assert!(paths.local_dir().join("bundle/child/SKILL.md").is_file());
+
+        let preview = preview_local_import(&paths, &sub, Some("standalone")).unwrap();
+        let single = import_local(&conn, &paths, &sub, Some("standalone")).unwrap();
+        assert_eq!(preview.name, "standalone");
+        assert_eq!(single.name, preview.name);
+    }
+
+    #[test]
+    fn import_local_rechecks_target_after_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(tmp.path().join("console"));
+        let src = tmp.path().join("source");
+        write_skill(&src, "skill", "desc");
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let name = Some("taken");
+        assert!(!preview_local_import(&paths, &src, name).unwrap().conflict);
+        let target = paths.local_dir().join("taken");
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(preview_local_import(&paths, &src, name).unwrap().conflict);
+        assert!(matches!(
+            import_local(&conn, &paths, &src, name),
+            Err(AppError::LocalDirConflict(_))
+        ));
+        assert!(target.is_dir());
+        assert!(!target.join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn local_import_rejects_invalid_target_names_without_rewriting_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(tmp.path().join("console"));
+        let src = tmp.path().join("source");
+        write_skill(&src, "skill", "desc");
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        for name in [
+            "", " ", " name", "name ", ".", "..", ".hidden", "a.", "../escape", "/root",
+            "a/b", r"a\b", "CON.txt", "a:b", "a\nb", &"a".repeat(101),
+        ] {
+            assert!(matches!(
+                preview_local_import(&paths, &src, Some(name)),
+                Err(AppError::InvalidLocalDirName)
+            ), "unexpected preview for {name:?}");
+            assert!(matches!(
+                import_local(&conn, &paths, &src, Some(name)),
+                Err(AppError::InvalidLocalDirName)
+            ), "unexpected import for {name:?}");
+        }
+        assert!(!paths.local_dir().exists());
     }
 
     #[test]

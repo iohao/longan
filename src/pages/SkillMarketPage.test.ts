@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { open } from "@tauri-apps/plugin-dialog";
 import { setActivePinia, createPinia } from "pinia";
 import { defineComponent, h } from "vue";
 import i18n, { setLanguage } from "@/i18n";
-import type { RegistrySkill, Skill, SkillInstallProgressEvent } from "@/types";
+import type { LocalSkillPreview, RegistrySkill, Skill, SkillInstallProgressEvent } from "@/types";
 import SkillMarketPage from "./SkillMarketPage.vue";
 import SkillInstallQueue from "@/components/SkillInstallQueue.vue";
 
@@ -115,6 +116,130 @@ describe("SkillMarketPage", () => {
       randomUUID: vi.fn(() => `00000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`),
     });
     vi.stubGlobal("fetch", vi.fn(async () => ({ json: async () => [] })));
+  });
+
+  describe("local import", () => {
+    const source = "/downloads/source";
+    const preview: LocalSkillPreview = {
+      dir_name: "source",
+      name: "declared-name",
+      kind: "skill",
+      description: "description",
+      sub_skills: [],
+      conflict: false,
+    };
+    let wrapper: ReturnType<typeof renderMarket>;
+    const button = (text: string) => wrapper.findAll("button").find((b) => b.text() === text)!;
+    const input = () => wrapper.get<HTMLInputElement>("#local-dir-name");
+
+    async function chooseFolder(path: string | null = source) {
+      vi.mocked(open).mockResolvedValueOnce(path);
+      await button("选择文件夹").trigger("click");
+      await flushPromises();
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      mocks.previewLocalSkill.mockResolvedValue(preview);
+      wrapper = renderMarket();
+      await button("本地导入").trigger("click");
+    });
+
+    afterEach(() => {
+      wrapper.unmount();
+      vi.useRealTimers();
+    });
+
+    it("resolves an existing folder conflict by editing only the target directory", async () => {
+      mocks.previewLocalSkill.mockResolvedValueOnce({ ...preview, conflict: true });
+      await chooseFolder();
+      expect(input().element.value).toBe("source");
+      expect(wrapper.text()).toContain("请修改目录名");
+      expect(button("导入").attributes("disabled")).toBeDefined();
+
+      const name = "我的 Skill";
+      mocks.previewLocalSkill.mockResolvedValueOnce({ ...preview, dir_name: name });
+      await input().setValue("first");
+      await input().setValue(name);
+      vi.advanceTimersByTime(299);
+      expect(mocks.previewLocalSkill).toHaveBeenCalledTimes(1);
+      expect(button("导入").attributes("disabled")).toBeDefined();
+      vi.advanceTimersByTime(1);
+      await flushPromises();
+      expect(mocks.previewLocalSkill).toHaveBeenLastCalledWith(source, name);
+      expect(wrapper.text()).toContain(source);
+      expect(wrapper.text()).toContain("declared-name");
+      expect(wrapper.text()).not.toContain("请修改目录名");
+      expect(button("导入").attributes("disabled")).toBeUndefined();
+
+      const request = deferred<Skill>();
+      mocks.importLocalSkill.mockReturnValueOnce(request.promise);
+      await button("导入").trigger("click");
+      expect(mocks.importLocalSkill).toHaveBeenCalledWith(source, name);
+      expect(input().element.disabled).toBe(true);
+      expect(button("选择文件夹").attributes("disabled")).toBeDefined();
+      request.resolve({ ...installedSkill, name: "registered-name" });
+      await flushPromises();
+      expect(wrapper.text()).toContain("「registered-name」 导入成功");
+      expect(wrapper.find("#local-dir-name").exists()).toBe(false);
+    });
+
+    it("keeps invalid and conflicting input editable and blocks import", async () => {
+      await chooseFolder();
+      await input().setValue(" ");
+      expect(wrapper.text()).toContain("请输入目录名");
+      expect(button("导入").attributes("disabled")).toBeDefined();
+
+      mocks.previewLocalSkill.mockRejectedValueOnce({ code: "invalid_local_dir_name" });
+      await input().setValue("../invalid");
+      vi.advanceTimersByTime(300);
+      await flushPromises();
+      expect(wrapper.text()).toContain("请输入有效的目录名");
+      expect(input().element.value).toBe("../invalid");
+      expect(button("导入").attributes("disabled")).toBeDefined();
+
+      mocks.previewLocalSkill.mockResolvedValueOnce({ ...preview, dir_name: "taken", conflict: true });
+      await input().setValue("taken");
+      vi.advanceTimersByTime(300);
+      await flushPromises();
+      expect(wrapper.text()).toContain("同名文件夹「taken」");
+      expect(button("导入").attributes("disabled")).toBeDefined();
+    });
+
+    it("ignores stale previews, preserves edits on cancel and resets on a new selection", async () => {
+      await chooseFolder();
+      const stale = deferred<LocalSkillPreview>();
+      mocks.previewLocalSkill.mockReturnValueOnce(stale.promise);
+      await input().setValue("slow");
+      vi.advanceTimersByTime(300);
+      await input().setValue("latest");
+      mocks.previewLocalSkill.mockResolvedValueOnce({ ...preview, dir_name: "latest" });
+      vi.advanceTimersByTime(300);
+      await flushPromises();
+      stale.resolve({ ...preview, dir_name: "slow", conflict: true });
+      await flushPromises();
+      await chooseFolder(null);
+      expect(input().element.value).toBe("latest");
+      expect(button("导入").attributes("disabled")).toBeUndefined();
+
+      await input().setValue("pending");
+      mocks.previewLocalSkill.mockResolvedValueOnce({ ...preview, dir_name: "other" });
+      await chooseFolder("/downloads/other");
+      vi.advanceTimersByTime(300);
+      expect(input().element.value).toBe("other");
+      expect(mocks.previewLocalSkill).toHaveBeenLastCalledWith("/downloads/other", undefined);
+    });
+
+    it("keeps the preview when the default directory becomes occupied during import", async () => {
+      await chooseFolder();
+      mocks.importLocalSkill.mockRejectedValueOnce({ code: "local_dir_conflict" });
+      await button("导入").trigger("click");
+      await flushPromises();
+      expect(mocks.importLocalSkill).toHaveBeenCalledWith(source, undefined);
+      expect(wrapper.text()).toContain("同名文件夹「source」");
+      expect(input().element.disabled).toBe(false);
+      expect(button("导入").attributes("disabled")).toBeDefined();
+    });
   });
 
   describe("registry search", () => {

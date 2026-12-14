@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Download, FolderOpen, FolderGit2, AlertTriangle, HardDrive } from "lucide-vue-next";
+import { Download, FolderOpen, FolderGit2, HardDrive } from "lucide-vue-next";
 import type { LocalSkillPreview } from "@/types";
 import Button from "@/components/ui/Button.vue";
 import Card from "@/components/ui/Card.vue";
 import Alert from "@/components/ui/Alert.vue";
+import Input from "@/components/ui/Input.vue";
+
+export type LocalDirStatus = "pending" | "ready" | "invalid" | "conflict" | "error";
 
 export interface LocalImportTabProps {
   localPath: string | null;
   localPreview: LocalSkillPreview | null;
+  dirName: string;
+  dirStatus: LocalDirStatus;
   importing: boolean;
   error: string | null;
   success: string | null;
@@ -21,10 +26,19 @@ const emit = defineEmits<{
   (e: "clearError"): void;
   (e: "clearSuccess"): void;
   (e: "pickFolder"): void;
+  (e: "update:dirName", value: string): void;
   (e: "import"): void;
 }>();
 
 const { t } = useI18n();
+
+const dirNameError = computed(() => {
+  if (props.dirStatus === "conflict") return t("install.localConflict", { name: props.dirName });
+  if (props.dirStatus === "invalid") {
+    return props.dirName.trim() ? t("install.localDirInvalid") : t("install.localDirRequired");
+  }
+  return null;
+});
 
 const breadcrumbParts = computed(() => {
   if (!props.localPath) return [];
@@ -66,6 +80,7 @@ const breadcrumbParts = computed(() => {
 
           <Button
             variant="secondary"
+            :disabled="importing"
             @click="emit('pickFolder')"
           >
             <FolderOpen class="w-4 h-4" />
@@ -74,7 +89,7 @@ const breadcrumbParts = computed(() => {
 
           <Button
             variant="primary"
-            :disabled="!localPreview || localPreview.conflict"
+            :disabled="!localPreview || dirStatus !== 'ready'"
             :loading="importing"
             @click="emit('import')"
           >
@@ -118,6 +133,22 @@ const breadcrumbParts = computed(() => {
             <FolderGit2 class="w-4 h-4" />
             <span>{{ t("install.parsedPreview") }}</span>
           </div>
+          <div class="space-y-1.5 pt-1 text-xs">
+            <label for="local-dir-name" class="block font-medium text-slate-300">
+              {{ t("install.localFieldDirName") }}
+            </label>
+            <Input
+              id="local-dir-name"
+              :model-value="dirName"
+              :disabled="importing"
+              :error="dirNameError"
+              input-class="font-mono"
+              @update:model-value="emit('update:dirName', $event)"
+            />
+            <p v-if="!dirNameError" class="text-slate-400">
+              {{ dirStatus === "pending" ? t("install.localDirChecking") : t("install.localDirHint") }}
+            </p>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
             <div>
               <span class="text-slate-500 block">{{ t("install.localFieldName") }}</span>
@@ -143,13 +174,6 @@ const breadcrumbParts = computed(() => {
                 {{ localPreview.description ?? "—" }}
               </span>
             </div>
-          </div>
-          <div
-            v-if="localPreview.conflict"
-            class="text-xs text-amber-400/90 flex items-center gap-1.5 pt-1"
-          >
-            <AlertTriangle class="w-3.5 h-3.5 shrink-0" />
-            <span>{{ t("install.localConflict", { name: localPreview.dir_name }) }}</span>
           </div>
         </div>
 

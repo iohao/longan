@@ -113,12 +113,17 @@
     "localNoFolder": "No folder selected yet…",
     "breadcrumbTitle": "Path",
     "localImportAction": "Import",
+    "localFieldDirName": "Folder name",
+    "localDirHint": "This changes only the imported folder name. The source folder stays unchanged.",
+    "localDirChecking": "Checking folder name…",
+    "localDirRequired": "Enter a folder name.",
+    "localDirInvalid": "Use a valid folder name of up to 100 characters. Avoid path separators, leading or trailing spaces or periods, and reserved names.",
     "localFieldName": "Name",
     "localFieldKind": "Type",
     "localFieldDesc": "Description",
     "localKindSkill": "Single skill",
     "localKindCollection": "Skill collection ({{count}} skills)",
-    "localConflict": "A local folder named \"{{name}}\" already exists. Rename the source folder and try again.",
+    "localConflict": "A local folder named \"{{name}}\" already exists. Choose a different folder name.",
     "localImportSuccess": "Skill \"{{name}}\" imported successfully!"
   },
   "library": {

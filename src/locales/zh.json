@@ -113,12 +113,17 @@
     "localNoFolder": "尚未选择文件夹…",
     "breadcrumbTitle": "路径",
     "localImportAction": "导入",
+    "localFieldDirName": "目录名",
+    "localDirHint": "仅修改导入后的目录名，源文件夹保持不变。",
+    "localDirChecking": "正在检查目录名…",
+    "localDirRequired": "请输入目录名。",
+    "localDirInvalid": "请输入有效的目录名，最多 100 个字符。请勿使用路径分隔符、首尾空格、首尾句点或系统保留名。",
     "localFieldName": "名称",
     "localFieldKind": "类型",
     "localFieldDesc": "描述",
     "localKindSkill": "单个 Skill",
     "localKindCollection": "Skill 合集（{{count}} 个）",
-    "localConflict": "本地已存在同名文件夹「{{name}}」，请重命名源文件夹后重试",
+    "localConflict": "本地已存在同名文件夹「{{name}}」，请修改目录名后重试。",
     "localImportSuccess": "Skill 「{{name}}」 导入成功！"
   },
   "library": {

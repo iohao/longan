@@ -66,8 +66,10 @@ export const api = {
   // skills
   listSkills: () => invoke<ListedSkill[]>("list_skills"),
   rescanLocal: () => invoke<Skill[]>("rescan_local"),
-  previewLocalSkill: (path: string) => invoke<LocalSkillPreview>("preview_local_skill", { path }),
-  importLocalSkill: (path: string) => invoke<Skill>("import_local_skill", { path }),
+  previewLocalSkill: (path: string, targetDirName?: string) =>
+    invoke<LocalSkillPreview>("preview_local_skill", { path, targetDirName }),
+  importLocalSkill: (path: string, targetDirName?: string) =>
+    invoke<Skill>("import_local_skill", { path, targetDirName }),
   checkUpdates: () => invoke<number>("check_updates"),
   updateSkill: (skillId: number) => invoke<Skill>("update_skill", { skillId }),
   updateSkills: (skillIds: number[]) => invoke<Skill[]>("update_skills", { skillIds }),

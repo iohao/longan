@@ -546,16 +546,29 @@ pub fn rescan_local(state: State<'_, AppState>) -> AppResult<Vec<Skill>> {
 }
 
 /// Inspect a user-picked folder before importing it as a local skill.
-#[tauri::command]
-pub fn preview_local_skill(state: State<'_, AppState>, path: String) -> AppResult<LocalSkillPreview> {
-    scanner::preview_local_import(&state.paths, std::path::Path::new(&path))
+#[tauri::command(async)]
+pub fn preview_local_skill(
+    state: State<'_, AppState>,
+    path: String,
+    target_dir_name: Option<String>,
+) -> AppResult<LocalSkillPreview> {
+    scanner::preview_local_import(&state.paths, std::path::Path::new(&path), target_dir_name.as_deref())
 }
 
 /// Copy a folder into `skills/local/` and register it.
 #[tauri::command(async)]
-pub fn import_local_skill(state: State<'_, AppState>, path: String) -> AppResult<Skill> {
+pub fn import_local_skill(
+    state: State<'_, AppState>,
+    path: String,
+    target_dir_name: Option<String>,
+) -> AppResult<Skill> {
     let conn = state.db.conn.lock().unwrap();
-    let mut skill = scanner::import_local(&conn, &state.paths, std::path::Path::new(&path))?;
+    let mut skill = scanner::import_local(
+        &conn,
+        &state.paths,
+        std::path::Path::new(&path),
+        target_dir_name.as_deref(),
+    )?;
     scanner::populate_sub_skills(&state.paths, &mut skill);
     Ok(skill)
 }

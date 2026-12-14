@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Store, Sparkles, HardDrive } from "lucide-vue-next";
@@ -9,7 +9,7 @@ import GithubIcon from "@/components/icons/GithubIcon.vue";
 import TabNavigation, { type TabItem } from "@/components/skill-market/TabNavigation.vue";
 import ExploreTab from "@/components/skill-market/ExploreTab.vue";
 import GitHubTab from "@/components/skill-market/GitHubTab.vue";
-import LocalImportTab from "@/components/skill-market/LocalImportTab.vue";
+import LocalImportTab, { type LocalDirStatus } from "@/components/skill-market/LocalImportTab.vue";
 import { parseSkillUrl, parseGitHubInput } from "@/utils/url";
 import { reportFrontendError } from "@/logging";
 import { useSkillInstallStore } from "@/stores/skillInstall";
@@ -36,8 +36,9 @@ const installedSkillsList = ref<Skill[]>([]);
 const githubUrlInput = ref("");
 
 // Local import state
-const localPath = ref<string | null>(null);
+const localSelection = shallowRef<{ path: string; targetDirName?: string } | null>(null);
 const localPreview = ref<LocalSkillPreview | null>(null);
+const localDirStatus = shallowRef<LocalDirStatus>("pending");
 const localImporting = ref(false);
 const localError = ref<string | null>(null);
 const localSuccess = ref<string | null>(null);
@@ -220,31 +221,71 @@ function installBatchFromGithub(skills: DiscoveredSkill[], owner: string, repo: 
 }
 
 async function pickLocalFolder() {
+  if (localImporting.value) return;
   const picked = await open({ directory: true, multiple: false });
   if (typeof picked !== "string") return;
-  localPath.value = picked;
   localPreview.value = null;
   localSuccess.value = null;
-  try {
-    localPreview.value = await api.previewLocalSkill(picked);
-  } catch (e) {
-    localError.value = errorMessage(e);
-  }
+  localSelection.value = { path: picked };
 }
 
+function updateLocalDirName(targetDirName: string) {
+  if (!localSelection.value || localImporting.value) return;
+  localSelection.value = { path: localSelection.value.path, targetDirName };
+}
+
+watch(localSelection, (selection, _, onCleanup) => {
+  if (!selection) return;
+  const { path, targetDirName } = selection;
+  localError.value = null;
+  if (targetDirName !== undefined && !targetDirName.trim()) {
+    localDirStatus.value = "invalid";
+    return;
+  }
+
+  localDirStatus.value = "pending";
+  async function preview() {
+    try {
+      const result = await api.previewLocalSkill(path, targetDirName);
+      if (selection !== localSelection.value) return;
+      localPreview.value = result;
+      localDirStatus.value = result.conflict ? "conflict" : "ready";
+    } catch (e) {
+      if (selection !== localSelection.value) return;
+      if (e && typeof e === "object" && "code" in e && e.code === "invalid_local_dir_name") {
+        localDirStatus.value = "invalid";
+      } else {
+        localDirStatus.value = "error";
+        localError.value = errorMessage(e);
+      }
+    }
+  }
+
+  if (targetDirName === undefined) {
+    void preview();
+  } else {
+    const timer = setTimeout(preview, 300);
+    onCleanup(() => clearTimeout(timer));
+  }
+});
+
 async function importLocal() {
-  if (!localPath.value || !localPreview.value || localPreview.value.conflict) return;
+  if (!localSelection.value || localDirStatus.value !== "ready" || localImporting.value) return;
+  const { path, targetDirName } = localSelection.value;
   localImporting.value = true;
   localError.value = null;
   localSuccess.value = null;
   try {
-    await api.importLocalSkill(localPath.value);
-    localSuccess.value = t("install.localImportSuccess", { name: localPreview.value.name });
-    localPath.value = null;
+    const skill = await api.importLocalSkill(path, targetDirName);
+    localSuccess.value = t("install.localImportSuccess", { name: skill.name });
+    localSelection.value = null;
     localPreview.value = null;
-    localError.value = null;
   } catch (e) {
-    localError.value = errorMessage(e);
+    if (e && typeof e === "object" && "code" in e && e.code === "local_dir_conflict") {
+      localDirStatus.value = "conflict";
+    } else {
+      localError.value = errorMessage(e);
+    }
   } finally {
     localImporting.value = false;
   }
@@ -323,14 +364,17 @@ const installTasksBySourceId = computed(
 
     <LocalImportTab
       v-else-if="activeTab === 'local'"
-      :local-path="localPath"
+      :local-path="localSelection?.path ?? null"
       :local-preview="localPreview"
+      :dir-name="localSelection?.targetDirName ?? localPreview?.dir_name ?? ''"
+      :dir-status="localDirStatus"
       :importing="localImporting"
       :error="localError"
       :success="localSuccess"
       @clear-error="localError = null"
       @clear-success="localSuccess = null"
       @pick-folder="pickLocalFolder"
+      @update:dir-name="updateLocalDirName"
       @import="importLocal"
     />
 

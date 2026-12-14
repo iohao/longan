@@ -32,6 +32,12 @@ pub enum AppError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("invalid local skill folder name")]
+    InvalidLocalDirName,
+
+    #[error("a local skill folder named '{0}' already exists")]
+    LocalDirConflict(String),
+
     #[error("skill update cancelled")]
     Cancelled,
 
@@ -64,6 +70,8 @@ impl AppError {
             AppError::SkillSourceUnavailable(_) => "skill_source_unavailable",
             AppError::UnsupportedSource(_) => "unsupported_source",
             AppError::InvalidInput(_) => "invalid_input",
+            AppError::InvalidLocalDirName => "invalid_local_dir_name",
+            AppError::LocalDirConflict(_) => "local_dir_conflict",
             AppError::Cancelled => "cancelled",
             AppError::Other(_) => "other",
         }
