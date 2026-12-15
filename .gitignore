@@ -155,4 +155,7 @@ _local/*
 *.rej
 openwiki/
 docs/
+!/docs/
+/docs/*
+!/docs/OPTIMIZATION_PLAN.md
 .release-state/
