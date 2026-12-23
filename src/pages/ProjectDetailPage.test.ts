@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import i18n, { setLanguage } from "@/i18n";
-import type { EffectiveSkill, Preset, Project, Skill } from "@/types";
+import type { EffectiveSkill, Preset, Project, Skill, ProjectSyncState, ProjectSkillChange } from "@/types";
 import { saveProjectDetailTab } from "@/utils/navigation";
 import ProjectDetailPage from "./ProjectDetailPage.vue";
 
@@ -18,7 +18,8 @@ const mocks = vi.hoisted(() => ({
   effectiveSkills: vi.fn(),
   openPath: vi.fn(),
   syncProject: vi.fn(),
-  getProjectSyncReport: vi.fn(),
+  getProjectSyncState: vi.fn(),
+  listenForProjectSync: vi.fn(),
   setProjectSkillInstallMode: vi.fn(),
   gitignoreLinks: vi.fn(),
   setProjectSkill: vi.fn(),
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/api", () => ({
   api: mocks,
+  listenForProjectSync: mocks.listenForProjectSync,
   errorMessage: (error: unknown) => String(error),
 }));
 
@@ -130,6 +132,11 @@ const effective: EffectiveSkill[] = [
   { skill_id: 40, name: "SHARED-SKILL", dir_path: "local/SHARED-SKILL", via: "A", conflicted: false },
 ];
 
+const idle: ProjectSyncState = {
+  project_id: 7, job_id: null, syncing: false, error: null, report: null,
+};
+const synced = { created: [], updated: [], removed: [], conflicts: [], project_path_missing: false };
+
 function mountPage(overrides: Record<string, unknown> = {}) {
   const onBack = vi.fn();
   const wrapper = mount(ProjectDetailPage, {
@@ -158,10 +165,11 @@ describe("ProjectDetailPage", () => {
     mocks.effectiveSkills.mockResolvedValue(effective);
     mocks.openPath.mockResolvedValue(undefined);
     mocks.syncProject.mockResolvedValue({ created: [], removed: [] });
-    mocks.getProjectSyncReport.mockResolvedValue(null);
+    mocks.getProjectSyncState.mockResolvedValue(idle);
+    mocks.listenForProjectSync.mockResolvedValue(vi.fn());
     mocks.setProjectSkillInstallMode.mockResolvedValue({ created: [], updated: ["DIRECT-SKILL"], removed: [], conflicts: [], project_path_missing: false });
     mocks.gitignoreLinks.mockResolvedValue(undefined);
-    mocks.setProjectSkill.mockResolvedValue({ created: [], removed: [] });
+    mocks.setProjectSkill.mockResolvedValue({ project, effective, sync: idle });
     mocks.setProjectPreset.mockResolvedValue({ created: [], removed: [] });
   });
 
@@ -258,7 +266,7 @@ describe("ProjectDetailPage", () => {
   });
 
   it("disables conversion while pending and preserves the saved mode after a conflict", async () => {
-    mocks.getProjectSyncReport.mockResolvedValue({ created: [], updated: ["demo"], removed: [], conflicts: [], project_path_missing: false });
+    mocks.getProjectSyncState.mockResolvedValue({ ...idle, report: { ...synced, updated: ["demo"] } });
     let rejectConversion!: (error: Error) => void;
     mocks.setProjectSkillInstallMode.mockImplementationOnce(() => new Promise((_, reject) => { rejectConversion = reject; }));
     const { wrapper } = mountPage();
@@ -306,9 +314,11 @@ describe("ProjectDetailPage", () => {
   });
 
   it("shows persisted automatic sync conflicts after loading the project", async () => {
-    mocks.getProjectSyncReport.mockResolvedValue({
-      created: [], updated: ["demo"], removed: [], project_path_missing: false,
-      conflicts: [".claude/skills/demo: project copy was modified"],
+    mocks.getProjectSyncState.mockResolvedValue({
+      ...idle, report: {
+        ...synced, updated: ["demo"],
+        conflicts: [".claude/skills/demo: project copy was modified"],
+      },
     });
     const { wrapper } = mountPage();
     await flushPromises();
@@ -316,6 +326,171 @@ describe("ProjectDetailPage", () => {
     expect(banner.text()).toContain("更新 1");
     expect(banner.text()).toContain("同步后有部分事项需要处理");
     expect(banner.text()).toContain(".claude/skills/demo");
+  });
+
+  it("ignores a stale sync result after switching projects", async () => {
+    let finishSync!: (value: { created: string[]; updated: string[]; removed: string[]; conflicts: string[]; project_path_missing: boolean }) => void;
+    mocks.syncProject.mockImplementationOnce(
+      () => new Promise((resolve) => { finishSync = resolve; }),
+    );
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    await wrapper.get("#project-detail-tab-operations").trigger("click");
+    await wrapper.findAll("button").find((button) => button.text().includes("重新同步"))!.trigger("click");
+    mocks.getProject.mockResolvedValue({ ...project, id: 8, name: "Other project" });
+    await wrapper.setProps({ projectId: 8 });
+    await flushPromises();
+
+    finishSync({
+      created: ["stale"],
+      updated: [],
+      removed: [],
+      conflicts: ["stale conflict"],
+      project_path_missing: false,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Other project");
+    expect(wrapper.text()).not.toContain("stale conflict");
+    expect(wrapper.text()).not.toContain("新增 1");
+  });
+
+  it("prevents duplicate direct-skill bindings while the first request is pending", async () => {
+    let finishBinding!: (value: ProjectSkillChange) => void;
+    mocks.setProjectSkill.mockImplementationOnce(
+      () => new Promise((resolve) => { finishBinding = resolve; }),
+    );
+    const { wrapper } = mountPage();
+    await flushPromises();
+    await wrapper.get("#project-detail-tab-skills").trigger("click");
+
+    const directSkillButton = wrapper.findAll("button").find((button) => button.text().includes("DIRECT-SKILL"));
+    expect(directSkillButton).toBeDefined();
+    await directSkillButton!.trigger("click");
+    await directSkillButton!.trigger("click");
+
+    expect(mocks.setProjectSkill).toHaveBeenCalledOnce();
+    expect(directSkillButton!.attributes("disabled")).toBeDefined();
+
+    finishBinding({ project, effective, sync: idle });
+    await flushPromises();
+  });
+
+  it("keeps copy edits responsive and ignores stale replies and sync events", async () => {
+    const copy: Project = { ...project, skill_install_mode: "copy", preset_ids: [], skill_ids: [] };
+    mocks.getProject.mockResolvedValue(copy);
+    mocks.effectiveSkills.mockResolvedValue([]);
+    const pending = { ...idle, job_id: 2 };
+    let finish!: (change: ProjectSkillChange) => void;
+    mocks.setProjectSkill
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ project: { ...copy, skill_ids: [10, 21] }, effective: [], sync: pending });
+    const { wrapper } = mountPage();
+    await flushPromises();
+    const notify = mocks.listenForProjectSync.mock.calls[0][0];
+    await wrapper.get("#project-detail-tab-skills").trigger("click");
+    const button = (name: string) => wrapper.findAll("#project-detail-panel-skills button")
+      .find((item) => item.text().includes(name))!;
+    await button("DIRECT-SKILL").trigger("click");
+    expect(button("DIRECT-SKILL").attributes("disabled")).toBeDefined();
+    await button("B-1-SKILL").trigger("click");
+    await flushPromises();
+    finish({ project: { ...copy, skill_ids: [10] }, effective: [], sync: { ...idle, job_id: 1 } });
+    await flushPromises();
+    expect(mocks.setProjectSkill).toHaveBeenNthCalledWith(2, 7, 21, true);
+    expect(wrapper.text()).toContain("等待同步");
+    notify({ ...pending, job_id: 1, error: "superseded" });
+    notify({ ...pending, project_id: 8, error: "wrong project" });
+    notify({ ...pending, syncing: true });
+    await flushPromises();
+    expect(wrapper.text()).toContain("正在同步文件");
+    expect(wrapper.text()).not.toMatch(/superseded|wrong project/);
+    notify({ ...pending, report: { ...synced, created: ["a", "b"] } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("已同步");
+    expect(wrapper.text()).toContain("新增 2");
+    await button("B-1-SKILL").trigger("click");
+    expect(mocks.setProjectSkill).toHaveBeenLastCalledWith(7, 21, false);
+    expect(mocks.rescanLocal).toHaveBeenCalledOnce();
+    expect(mocks.syncProject).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("keeps a fast completion that arrives before the save reply", async () => {
+    const copy: Project = { ...project, skill_install_mode: "copy" };
+    mocks.getProject.mockResolvedValue(copy);
+    const { wrapper } = mountPage();
+    await flushPromises();
+    const notify = mocks.listenForProjectSync.mock.calls[0][0];
+    const sync = { ...idle, job_id: 3 };
+    mocks.setProjectSkill.mockImplementationOnce(async () => {
+      notify({ ...sync, report: { ...synced, removed: ["demo"] } });
+      return { project: { ...copy, skill_ids: [] }, effective: [], sync };
+    });
+    await wrapper.get("#project-detail-tab-skills").trigger("click");
+    await wrapper.findAll("button").find((b) => b.text().includes("DIRECT-SKILL"))!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("移除 1");
+    expect(wrapper.text()).not.toContain("等待同步");
+    wrapper.unmount();
+  });
+
+  it("restores pending sync on return and retries a failure without rescanning", async () => {
+    const sync = { ...idle, job_id: 4 };
+    mocks.getProjectSyncState.mockResolvedValue(sync);
+    const { wrapper } = mountPage();
+    await flushPromises();
+    await wrapper.get("#project-detail-tab-skills").trigger("click");
+    expect(wrapper.text()).toContain("等待同步");
+    mocks.listenForProjectSync.mock.calls[0][0]({ ...sync, error: "disk full" });
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("disk full");
+    await wrapper.get('[role="alert"] button').trigger("click");
+    await flushPromises();
+    expect(mocks.syncProject).toHaveBeenCalledExactlyOnceWith(7);
+    expect(wrapper.text()).not.toContain("disk full");
+    expect(mocks.rescanLocal).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it("refreshes a waiting job if a full sync finishes without an event", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mocks.getProjectSyncState
+        .mockResolvedValueOnce({ ...idle, job_id: 5 })
+        .mockResolvedValue({ ...idle, report: { ...synced, created: ["demo"] } });
+      const { wrapper } = mountPage();
+      await flushPromises();
+      await wrapper.get("#project-detail-tab-skills").trigger("click");
+      expect(wrapper.text()).toContain("等待同步");
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(wrapper.text()).not.toContain("等待同步");
+      expect(wrapper.text()).toContain("新增 1");
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(mocks.getProjectSyncState).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets the gitignore completion state when switching projects", async () => {
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    const gitignoreButton = wrapper.findAll("button").find((button) => button.text().includes("加入 .gitignore"));
+    expect(gitignoreButton).toBeDefined();
+    await gitignoreButton!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("已加入 .gitignore");
+
+    mocks.getProject.mockResolvedValue({ ...project, id: 8, name: "Other project" });
+    await wrapper.setProps({ projectId: 8 });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("加入 .gitignore");
+    expect(wrapper.text()).not.toContain("已加入 .gitignore");
   });
 
   it("supports arrow, Home, and End keyboard navigation", async () => {
@@ -377,13 +552,10 @@ describe("ProjectDetailPage", () => {
   it("stays on the direct skills tab when adding or removing skills", async () => {
     const emptyProject = { ...project, preset_ids: [], skill_ids: [] };
     const linkedProject = { ...emptyProject, skill_ids: [10] };
-    mocks.getProject
-      .mockResolvedValueOnce(emptyProject)
-      .mockResolvedValue(linkedProject);
+    mocks.getProject.mockResolvedValue(emptyProject);
+    mocks.setProjectSkill.mockResolvedValue({ project: linkedProject, effective: [effective[0]], sync: idle });
     mocks.listPresets.mockResolvedValue([]);
-    mocks.effectiveSkills
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([effective[0]]);
+    mocks.effectiveSkills.mockResolvedValue([]);
 
     const { wrapper } = mountPage();
     await flushPromises();
@@ -398,6 +570,9 @@ describe("ProjectDetailPage", () => {
     await flushPromises();
 
     expect(mocks.setProjectSkill).toHaveBeenCalledWith(project.id, 10, true);
+    expect(mocks.rescanLocal).toHaveBeenCalledOnce();
+    expect(mocks.getProject).toHaveBeenCalledOnce();
+    expect(mocks.listProjects).not.toHaveBeenCalled();
     expect(skillsTab.attributes("aria-selected")).toBe("true");
   });
 

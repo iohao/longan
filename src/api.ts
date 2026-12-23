@@ -19,6 +19,8 @@ import type {
   Project,
   ProjectGroup,
   ProjectGuidanceResult,
+  ProjectSkillChange,
+  ProjectSyncState,
   ReferenceDetail,
   RegistrySkill,
   Skill,
@@ -134,14 +136,14 @@ export const api = {
   setProjectPreset: (projectId: number, presetId: number, linked: boolean) =>
     invoke<SyncReport>("set_project_preset", { projectId, presetId, linked }),
   setProjectSkill: (projectId: number, skillId: number, linked: boolean) =>
-    invoke<SyncReport>("set_project_skill", { projectId, skillId, linked }),
+    invoke<ProjectSkillChange>("set_project_skill", { projectId, skillId, linked }),
   effectiveSkills: (projectId: number) =>
     invoke<EffectiveSkill[]>("effective_skills", { projectId }),
   syncProject: (projectId: number) => invoke<SyncReport>("sync_project", { projectId }),
   setProjectSkillInstallMode: (projectId: number, mode: SkillInstallMode) =>
     invoke<SyncReport>("set_project_skill_install_mode", { projectId, mode }),
-  getProjectSyncReport: (projectId: number) =>
-    invoke<SyncReport | null>("get_project_sync_report", { projectId }),
+  getProjectSyncState: (projectId: number) =>
+    invoke<ProjectSyncState>("get_project_sync_state", { projectId }),
   generateProjectSkillGuidance: (projectId: number) =>
     invoke<ProjectGuidanceResult>("generate_project_skill_guidance", { projectId }),
   gitignoreLinks: (projectId: number) => invoke<void>("gitignore_links", { projectId }),
@@ -236,6 +238,10 @@ export function listenForSkillUpdateProgress(
   return listen<SkillUpdateProgressEvent>(SKILL_UPDATE_PROGRESS_EVENT, (event) => {
     onProgress(event.payload);
   });
+}
+
+export function listenForProjectSync(onChange: (state: ProjectSyncState) => void): Promise<UnlistenFn> {
+  return listen<ProjectSyncState>("project-sync", ({ payload }) => onChange(payload));
 }
 
 export function listenForSkillsChanged(onChanged: () => void): Promise<UnlistenFn> {

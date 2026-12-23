@@ -6,6 +6,7 @@ pub mod linker;
 pub mod platform_link;
 pub mod project_files;
 pub mod project_guidance;
+pub mod project_sync;
 pub mod registry;
 pub mod scanner;
 pub mod updater;

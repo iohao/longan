@@ -6,7 +6,7 @@ import SettingsPage from "./SettingsPage.vue";
 
 const mocks = vi.hoisted(() => ({
   writeText: vi.fn(),
-  getSetting: vi.fn(async () => null),
+  getSetting: vi.fn<(key: string) => Promise<string | null>>(async () => null),
   setSetting: vi.fn(async () => undefined),
   verifyGithubToken: vi.fn(async () => true),
   getStorageDir: vi.fn(async () => ({
@@ -45,6 +45,41 @@ describe("SettingsPage", () => {
       configurable: true,
       value: { writeText: mocks.writeText },
     });
+  });
+
+  it.each([["zh", "项目同步"], ["en", "Project sync"]] as const)(
+    "uses the same %s section label and heading and defaults to five seconds",
+    async (language, heading) => {
+      await setLanguage(language);
+      const wrapper = mount(SettingsPage, { global: { plugins: [i18n] } });
+      await flushPromises();
+      expect(wrapper.get("#section-projectSync h2").text()).toBe(heading);
+      expect(wrapper.findAll("nav button").map((item) => item.text())).toContain(heading);
+      expect(wrapper.get("#copy-delay").element).toHaveProperty("value", "5");
+    },
+  );
+
+  it("loads a custom delay and saves only whole seconds from zero through sixty", async () => {
+    const key = "project_copy_sync_delay_seconds";
+    mocks.getSetting.mockImplementation(async (name) => name === key ? "12" : null);
+    const wrapper = mount(SettingsPage, { global: { plugins: [i18n] } });
+    await flushPromises();
+    const input = wrapper.get("#copy-delay");
+    const form = wrapper.get("#section-projectSync form");
+    expect(input.element).toHaveProperty("value", "12");
+    for (const invalid of ["", "-1", "1.5", "61"]) {
+      await input.setValue(invalid);
+      expect(form.get("button").attributes("disabled")).toBeDefined();
+      await form.trigger("submit");
+    }
+    expect(mocks.setSetting).not.toHaveBeenCalledWith(key, expect.anything());
+    for (const valid of ["0", "60", "8"]) {
+      await input.setValue(valid);
+      await form.trigger("submit");
+      await flushPromises();
+      expect(mocks.setSetting).toHaveBeenLastCalledWith(key, valid);
+      expect(form.text()).toContain("同步延迟已保存");
+    }
   });
 
   it("copies a localized repository introduction when sharing", async () => {

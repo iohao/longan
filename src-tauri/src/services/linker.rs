@@ -177,6 +177,11 @@ fn sync_project_in_mode(
         }
         repo::save_project_sync_report(conn, project_id, &report)?;
     }
+    // Any completed full sync (including a mode switch) supersedes a queued copy.
+    conn.execute(
+        "DELETE FROM pending_project_syncs WHERE project_id = ?1",
+        [project_id],
+    )?;
     repo::log_op(
         conn,
         "sync_project",

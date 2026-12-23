@@ -19,7 +19,10 @@ use crate::models::{
     ProjectGroup, ProjectGuidanceResult, RegistrySkill, Skill, SkillInstallMode, SyncReport,
 };
 use crate::paths::Paths;
-use crate::services::{git_cache, github, importer, installer, linker, platform_link, project_guidance, registry, scanner, updater};
+use crate::services::{
+    git_cache, github, importer, installer, linker, platform_link, project_guidance, project_sync,
+    registry, scanner, updater,
+};
 use crate::validate;
 
 pub struct AppState {
@@ -1152,7 +1155,7 @@ pub fn delete_skill(state: State<'_, AppState>, skill_id: i64) -> AppResult<()> 
 
 // ---------- presets ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_presets(state: State<'_, AppState>) -> AppResult<Vec<Preset>> {
     let conn = state.db.conn.lock().unwrap();
     repo::list_presets(&conn)
@@ -1250,7 +1253,7 @@ pub fn set_preset_includes(
 
 // ---------- agents ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_agents(state: State<'_, AppState>) -> AppResult<Vec<Agent>> {
     let conn = state.db.conn.lock().unwrap();
     repo::list_agents(&conn)
@@ -1425,13 +1428,13 @@ pub fn set_project_group_hidden(
     repo::set_project_group_hidden(&conn, group_id, hidden)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_projects(state: State<'_, AppState>) -> AppResult<Vec<Project>> {
     let conn = state.db.conn.lock().unwrap();
     repo::list_projects(&conn)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_project(state: State<'_, AppState>, project_id: i64) -> AppResult<Project> {
     let conn = state.db.conn.lock().unwrap();
     repo::get_project(&conn, project_id)
@@ -1527,17 +1530,41 @@ pub fn set_project_preset(
 
 #[tauri::command(async)]
 pub fn set_project_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: i64,
     skill_id: i64,
     linked: bool,
-) -> AppResult<SyncReport> {
+) -> AppResult<project_sync::SkillChange> {
     let conn = state.db.conn.lock().unwrap();
-    repo::set_project_skill(&conn, project_id, skill_id, linked)?;
-    linker::sync_project(&conn, &state.paths, project_id)
+    let (change, timer) =
+        project_sync::change_skill(&conn, &state.paths, project_id, skill_id, linked)?;
+    drop(conn);
+    if let Some((job_id, delay)) = timer {
+        tauri::async_runtime::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let worker = tauri::async_runtime::spawn_blocking(move || {
+                use tauri::Manager;
+                let state = app.state::<AppState>();
+                let conn = state.db.conn.lock().unwrap();
+                let result = project_sync::run(&conn, &state.paths, project_id, job_id, |event| {
+                    let _ = app.emit("project-sync", event);
+                });
+                if let Err(error) = result {
+                    tracing::warn!(project_id, %error, "deferred project sync failed");
+                }
+            });
+            if let Err(error) = worker.await {
+                tracing::warn!(project_id, %error, "project sync worker stopped");
+            }
+        });
+    }
+    Ok(change)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn effective_skills(
     state: State<'_, AppState>,
     project_id: i64,
@@ -1591,13 +1618,13 @@ pub async fn generate_project_skill_guidance(
     .map_err(|error| AppError::Other(error.to_string()))?
 }
 
-#[tauri::command]
-pub fn get_project_sync_report(
+#[tauri::command(async)]
+pub fn get_project_sync_state(
     state: State<'_, AppState>,
     project_id: i64,
-) -> AppResult<Option<SyncReport>> {
+) -> AppResult<project_sync::SyncState> {
     let conn = state.db.conn.lock().unwrap();
-    repo::get_project_sync_report(&conn, project_id)
+    project_sync::state(&conn, project_id)
 }
 
 /// Append `.agents/skills/` and active agent dirs to the project's .gitignore if not already present.
@@ -1685,7 +1712,7 @@ pub async fn clear_git_cache(state: State<'_, AppState>) -> AppResult<()> {
         .map_err(|error| AppError::Other(error.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_setting(state: State<'_, AppState>, key: String) -> AppResult<Option<String>> {
     let conn = state.db.conn.lock().unwrap();
     repo::get_setting(&conn, &key)
@@ -1719,8 +1746,11 @@ fn validate_storage_dir(value: &str) -> AppResult<std::path::PathBuf> {
     Ok(platform_link::normalize(path.canonicalize()?))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> AppResult<()> {
+    if key == project_sync::DELAY_KEY && project_sync::parse_delay(&value).is_none() {
+        return Err(AppError::InvalidInput("Expected a delay of 0 to 60 seconds".into()));
+    }
     if key == "storage_dir" {
         return Err(AppError::InvalidInput(
             "storage_dir must be changed through set_storage_dir".into(),

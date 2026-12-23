@@ -144,6 +144,20 @@ export interface SyncReport {
   project_path_missing: boolean;
 }
 
+export interface ProjectSyncState {
+  project_id: number;
+  job_id: number | null;
+  syncing: boolean;
+  error: string | null;
+  report: SyncReport | null;
+}
+
+export interface ProjectSkillChange {
+  project: Project;
+  effective: EffectiveSkill[];
+  sync: ProjectSyncState;
+}
+
 export interface BrokenLink {
   project_id: number;
   project_name: string;

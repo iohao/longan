@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Settings,
+  RefreshCw,
   Languages,
   Key,
   FolderOpen,
@@ -63,6 +64,38 @@ const customStoragePath = ref("");
 const storageInfo = ref<StorageInfo | null>(null);
 const isSettingStorageDir = ref(false);
 const repositoryCopied = ref(false);
+
+const COPY_DELAY_KEY = "project_copy_sync_delay_seconds";
+const copyDelay = ref("5");
+const delayLoading = ref(true);
+const delaySaving = ref(false);
+const delaySaved = ref(false);
+const delayError = ref("");
+const validDelay = computed(() => isValidDelay(copyDelay.value));
+
+function isValidDelay(value: string) {
+  return /^\d+$/.test(value) && Number(value) <= 60;
+}
+
+function editDelay(event: Event) {
+  copyDelay.value = (event.target as HTMLInputElement).value;
+  delaySaved.value = false;
+  delayError.value = "";
+}
+
+async function saveCopyDelay() {
+  if (delayLoading.value || delaySaving.value || !validDelay.value) return;
+  delaySaving.value = true;
+  delayError.value = "";
+  try {
+    await api.setSetting(COPY_DELAY_KEY, String(Number(copyDelay.value)));
+    delaySaved.value = true;
+  } catch (e) {
+    delayError.value = errorMessage(e);
+  } finally {
+    delaySaving.value = false;
+  }
+}
 
 const latestVersion = computed(
   () => appUpdateStore.availableUpdate?.version ?? appUpdateStore.currentVersion ?? "-",
@@ -148,6 +181,13 @@ async function browseStoragePath() {
 }
 
 onMounted(() => {
+  api.getSetting(COPY_DELAY_KEY)
+    .then((value) => {
+      if (value !== null && isValidDelay(value)) copyDelay.value = value;
+    })
+    .catch((e) => { delayError.value = errorMessage(e); })
+    .finally(() => { delayLoading.value = false; });
+
   api
     .getStorageDir()
     .then((info) => {
@@ -280,6 +320,11 @@ const sections = computed<AnchoredSection[]>(() => [
     id: "githubToken",
     label: t("settings.githubToken"),
     icon: Key as Component,
+  },
+  {
+    id: "projectSync",
+    label: t("settings.projectSync"),
+    icon: RefreshCw as Component,
   },
   {
     id: "storage",
@@ -483,6 +528,48 @@ const sections = computed<AnchoredSection[]>(() => [
               <ExternalLink class="w-3 h-3" />
             </a>
           </div>
+        </Card>
+      </template>
+
+      <template #projectSync>
+        <Card :hover-effect="false">
+          <h2 class="text-sm font-semibold text-slate-200 mb-1 flex items-center gap-2">
+            <RefreshCw class="w-4 h-4 text-sky-400" />
+            <span>{{ t("settings.projectSync") }}</span>
+          </h2>
+          <p id="copy-delay-hint" class="text-xs text-slate-400 mb-4 leading-relaxed">
+            {{ t("settings.copySyncHint") }}
+          </p>
+          <form class="space-y-2" @submit.prevent="saveCopyDelay">
+            <label for="copy-delay" class="block text-xs font-medium text-slate-300">
+              {{ t("settings.copySyncDelay") }}
+            </label>
+            <div class="flex items-center gap-3">
+              <input
+                id="copy-delay"
+                :value="copyDelay"
+                type="number"
+                required
+                min="0"
+                max="60"
+                step="1"
+                :disabled="delayLoading || delaySaving"
+                :aria-invalid="!validDelay"
+                aria-describedby="copy-delay-hint copy-delay-feedback"
+                class="w-24 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                @input="editDelay"
+              />
+              <Button type="submit" size="sm" :loading="delaySaving" :disabled="delayLoading || !validDelay || delaySaving">
+                {{ t("common.save") }}
+              </Button>
+              <span id="copy-delay-feedback" aria-live="polite" class="text-xs">
+                <span v-if="!validDelay || delayError" class="text-rose-400">
+                  {{ delayError || t("settings.copySyncRange") }}
+                </span>
+                <span v-else-if="delaySaved" class="text-emerald-400">{{ t("settings.copySyncSaved") }}</span>
+              </span>
+            </div>
+          </form>
         </Card>
       </template>
 

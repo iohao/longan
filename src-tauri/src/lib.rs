@@ -63,6 +63,9 @@ fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("starting Longan");
 
     let db = Db::open(&paths.db_file())?;
+    // Snapshot only jobs from the last session. Edits made during startup
+    // must retain their own deadlines.
+    let interrupted = services::project_sync::jobs(&db.conn.lock().unwrap())?;
     
     let state = AppState {
         db,
@@ -81,7 +84,7 @@ fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
-        .setup(|app| {
+        .setup(move |app| {
             // Best-effort startup scan & background update check.
             // Runs off the main thread so the window appears immediately.
             let handle = app.handle().clone();
@@ -93,6 +96,9 @@ fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                         let conn = state.db.conn.lock().unwrap();
                         let _ = services::installer::recover_interrupted_updates(&conn, &state.paths);
                         let _ = services::scanner::rescan(&conn, &state.paths);
+                        services::project_sync::flush(&conn, &state.paths, interrupted, |event| {
+                            let _ = handle_clone.emit("project-sync", event);
+                        });
                     }
                     let _ = handle_clone.emit("skills-changed", ());
                 })
@@ -166,7 +172,7 @@ fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
             commands::sync_project,
             commands::set_project_skill_install_mode,
             commands::generate_project_skill_guidance,
-            commands::get_project_sync_report,
+            commands::get_project_sync_state,
             commands::gitignore_links,
             commands::doctor_scan,
             commands::doctor_fix,
@@ -191,6 +197,16 @@ fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
             commands::preview_profile_import,
             commands::import_profile,
         ])
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                let conn = state.db.conn.lock().unwrap();
+                match services::project_sync::jobs(&conn) {
+                    Ok(jobs) => services::project_sync::flush(&conn, &state.paths, jobs, |_| {}),
+                    Err(error) => tracing::warn!(%error, "could not load pending project syncs"),
+                }
+            }
+        });
     Ok(())
 }

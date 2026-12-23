@@ -23,7 +23,7 @@ import {
   Settings2,
 } from "lucide-vue-next";
 import { api, errorMessage } from "@/api";
-import type { Agent, EffectiveSkill, Preset, Project, Skill, SkillInstallMode, SyncReport } from "@/types";
+import type { Agent, EffectiveSkill, Preset, Project, Skill, SkillInstallMode } from "@/types";
 import {
   buildInheritedPresetMap,
   buildPresetSkillSourceGroups,
@@ -43,6 +43,7 @@ import Input from "@/components/ui/Input.vue";
 import SkillSourceActions from "@/components/skills/SkillSourceActions.vue";
 import TriggerBadge from "@/components/ui/TriggerBadge.vue";
 import ProjectSkillInstallSettings from "@/components/projects/ProjectSkillInstallSettings.vue";
+import { useProjectSync } from "@/utils/useProjectSync";
 import { useProjectStore } from "@/stores/project";
 
 export interface ProjectDetailPageProps {
@@ -83,30 +84,67 @@ const presetOrder = ref<number[]>([]);
 const agents = ref<Agent[]>([]);
 const skills = ref<Skill[]>([]);
 const effective = ref<EffectiveSkill[]>([]);
-const report = ref<SyncReport | null>(null);
+const { report, pending, completed, needsRetry, showReport, applySync, loadSync } =
+  useProjectSync(effectiveProjectId);
+const pendingLinks = ref(new Map<number, boolean>());
+let latestBindingJob = 0;
 const gitignoreDone = ref(false);
 const error = ref<string | null>(null);
 const activeTab = ref<ProjectDetailTab>("operations");
 const skillSearchQuery = ref("");
 const savingMode = ref(false);
+const pendingOperation = ref<number | null>(null);
+const busy = computed(() => pendingOperation.value !== null || pendingLinks.value.size > 0);
+let operationSequence = 0;
+
+interface OperationContext {
+  projectId: number;
+  requestId: number;
+}
+
+function isCurrentRequest(projectId: number, requestId: number) {
+  return projectId === effectiveProjectId.value && requestId === operationSequence;
+}
+
+function beginOperation(): OperationContext | null {
+  const projectId = effectiveProjectId.value;
+  if (!project.value || !projectId || busy.value) return null;
+  const requestId = ++operationSequence;
+  pendingOperation.value = requestId;
+  return { projectId, requestId };
+}
+
+function finishOperation({ projectId, requestId }: OperationContext) {
+  if (isCurrentRequest(projectId, requestId)) {
+    pendingOperation.value = null;
+  }
+}
 
 watch(
   effectiveProjectId,
   (id) => {
+    const requestId = ++operationSequence;
+    pendingOperation.value = null;
+    savingMode.value = false;
+    gitignoreDone.value = false;
+    skillSearchQuery.value = "";
+    project.value = null;
+    pendingLinks.value.clear();
+    latestBindingJob = 0;
+    error.value = null;
     if (id > 0) {
       activeTab.value = loadProjectDetailTab(id);
-      project.value = null;
-      report.value = null;
-      error.value = null;
-      void reload();
+      void reload(id, requestId);
     }
   },
   { immediate: true },
 );
 
-async function reload() {
-  const id = effectiveProjectId.value;
-  if (!id) return;
+async function reload(
+  id = effectiveProjectId.value,
+  requestId = operationSequence,
+): Promise<boolean> {
+  if (!id) return false;
   try {
     const [proj, ps, ag, ss, eff, savedOrderStr] = await Promise.all([
       api.getProject(id),
@@ -116,17 +154,19 @@ async function reload() {
       api.effectiveSkills(id),
       api.getSetting(PRESET_ORDER_SETTING_KEY),
     ]);
-    const savedReport = await api.getProjectSyncReport(id);
-    if (id !== effectiveProjectId.value) return;
+    const sync = await loadSync(id);
+    if (!isCurrentRequest(id, requestId)) return false;
     project.value = proj;
     presets.value = ps;
     agents.value = ag;
     skills.value = ss;
     effective.value = eff;
     presetOrder.value = parsePresetOrder(savedOrderStr, ps);
-    report.value = savedReport;
+    applySync(sync);
+    return true;
   } catch (e) {
-    if (id === effectiveProjectId.value) error.value = errorMessage(e);
+    if (isCurrentRequest(id, requestId)) error.value = errorMessage(e);
+    return false;
   }
 }
 
@@ -174,96 +214,146 @@ function navigateToAgents() {
 }
 
 async function handleOpenDir(path: string) {
+  const projectId = effectiveProjectId.value;
+  const requestId = operationSequence;
   error.value = null;
   try {
     await api.openPath(path);
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(projectId, requestId)) error.value = errorMessage(e);
   }
 }
 
-async function notifyReload() {
-  await reload();
+async function notifyReload({ projectId, requestId }: OperationContext): Promise<boolean> {
+  if (!await reload(projectId, requestId) || !isCurrentRequest(projectId, requestId)) {
+    return false;
+  }
   if (props.onReloadProjects) {
     await props.onReloadProjects();
   } else {
     await projectStore.reloadProjects();
     emit("reloadProjects");
   }
+  return isCurrentRequest(projectId, requestId);
 }
 
 async function togglePreset(presetId: number) {
-  if (!project.value || savingMode.value) return;
+  const currentProject = project.value;
+  if (!currentProject || savingMode.value) return;
+  const operation = beginOperation();
+  if (!operation) return;
   error.value = null;
   try {
-    const linked = !project.value.preset_ids.includes(presetId);
-    report.value = await api.setProjectPreset(effectiveProjectId.value, presetId, linked);
-    await notifyReload();
+    const linked = !currentProject.preset_ids.includes(presetId);
+    const result = await api.setProjectPreset(operation.projectId, presetId, linked);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) showReport(result);
+    await notifyReload(operation);
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) error.value = errorMessage(e);
+  } finally {
+    finishOperation(operation);
   }
 }
 
 async function toggleAgent(agentId: number) {
-  if (!project.value || savingMode.value) return;
+  const currentProject = project.value;
+  if (!currentProject || savingMode.value) return;
+  const operation = beginOperation();
+  if (!operation) return;
   error.value = null;
   try {
-    const linked = !project.value.agent_ids.includes(agentId);
-    report.value = await api.setProjectAgent(effectiveProjectId.value, agentId, linked);
-    await notifyReload();
+    const linked = !currentProject.agent_ids.includes(agentId);
+    const result = await api.setProjectAgent(operation.projectId, agentId, linked);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) showReport(result);
+    await notifyReload(operation);
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) error.value = errorMessage(e);
+  } finally {
+    finishOperation(operation);
   }
 }
 
 async function toggleSkill(skillId: number) {
-  if (!project.value || savingMode.value) return;
+  const current = project.value;
+  if (!current || pendingOperation.value !== null || pendingLinks.value.has(skillId)) return;
+  const copy = current.skill_install_mode === "copy";
+  const operation = copy ? null : beginOperation();
+  if (!copy && !operation) return;
+  const requestId = operationSequence;
+  const linked = !current.skill_ids.includes(skillId);
+  if (copy) pendingLinks.value.set(skillId, linked);
   error.value = null;
   try {
-    const linked = !project.value.skill_ids.includes(skillId);
-    report.value = await api.setProjectSkill(effectiveProjectId.value, skillId, linked);
-    await notifyReload();
+    const change = await api.setProjectSkill(current.id, skillId, linked);
+    if (!isCurrentRequest(current.id, requestId)) return;
+    // Different buttons can be clicked while SQLite is busy. Job IDs reflect
+    // commit order even if the webview receives the responses out of order.
+    const job = change.sync.job_id ?? 0;
+    if (job && job < latestBindingJob) return;
+    latestBindingJob = job;
+    project.value = change.project;
+    effective.value = change.effective;
+    applySync(change.sync);
+    const cached = projectStore.projects.find((item) => item.id === current.id);
+    if (cached) cached.skill_ids = change.project.skill_ids;
+    if (props.onReloadProjects) await props.onReloadProjects();
+    else emit("reloadProjects");
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(current.id, requestId)) error.value = errorMessage(e);
+  } finally {
+    if (isCurrentRequest(current.id, requestId)) pendingLinks.value.delete(skillId);
+    if (operation) finishOperation(operation);
   }
 }
 
 async function resync() {
-  if (savingMode.value) return;
+  const operation = beginOperation();
+  if (!operation) return;
   error.value = null;
   try {
-    report.value = await api.syncProject(effectiveProjectId.value);
-    await reload();
+    const result = await api.syncProject(operation.projectId);
+    if (!isCurrentRequest(operation.projectId, operation.requestId)) return;
+    showReport(result, true);
+    if (project.value) project.value.path_exists = !result.project_path_missing;
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) error.value = errorMessage(e);
+  } finally {
+    finishOperation(operation);
   }
 }
 
 async function applyInstallMode(mode: SkillInstallMode) {
   if (!project.value || !project.value.path_exists || savingMode.value) return;
-  const projectId = effectiveProjectId.value;
+  const operation = beginOperation();
+  if (!operation) return;
   savingMode.value = true;
   error.value = null;
   report.value = null;
   try {
-    const result = await api.setProjectSkillInstallMode(projectId, mode);
-    if (projectId !== effectiveProjectId.value) return;
-    report.value = result;
-    await notifyReload();
+    const result = await api.setProjectSkillInstallMode(operation.projectId, mode);
+    if (!isCurrentRequest(operation.projectId, operation.requestId)) return;
+    showReport(result);
+    await notifyReload(operation);
   } catch (e) {
-    if (projectId === effectiveProjectId.value) error.value = errorMessage(e);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) error.value = errorMessage(e);
   } finally {
-    savingMode.value = false;
+    if (isCurrentRequest(operation.projectId, operation.requestId)) savingMode.value = false;
+    finishOperation(operation);
   }
 }
 
 async function gitignore() {
+  if (gitignoreDone.value) return;
+  const operation = beginOperation();
+  if (!operation) return;
   error.value = null;
   try {
-    await api.gitignoreLinks(effectiveProjectId.value);
-    gitignoreDone.value = true;
+    await api.gitignoreLinks(operation.projectId);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) gitignoreDone.value = true;
   } catch (e) {
-    error.value = errorMessage(e);
+    if (isCurrentRequest(operation.projectId, operation.requestId)) error.value = errorMessage(e);
+  } finally {
+    finishOperation(operation);
   }
 }
 
@@ -287,9 +377,15 @@ const activeAgentCount = computed(() =>
 );
 
 const attachedSkillIds = computed(() => {
-  if (!project.value) return new Set<number>();
-  return new Set(project.value.skill_ids);
+  const ids = new Set(project.value?.skill_ids);
+  for (const [id, linked] of pendingLinks.value) {
+    if (linked) ids.add(id);
+    else ids.delete(id);
+  }
+  return ids;
 });
+
+const attachedSkills = computed(() => filteredSkills.value.filter((s) => attachedSkillIds.value.has(s.id)));
 
 const availableForAttachment = computed(() => {
   const effectiveSkillIds = new Set(effective.value.map((e) => e.skill_id));
@@ -399,6 +495,15 @@ const projectTabs = computed<TabItem[]>(() => [
       <span class="whitespace-pre-wrap">{{ error }}</span>
     </div>
 
+    <div
+      v-if="pending?.error"
+      role="alert"
+      class="flex items-center gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-400"
+    >
+      <span class="flex-1 break-words">{{ t("projects.syncFailed") }} · {{ pending.error }}</span>
+      <Button size="sm" variant="outline" :disabled="busy" @click="resync">{{ t("projects.retrySync") }}</Button>
+    </div>
+
     <!-- Sync Report Banner -->
     <div
       v-if="report"
@@ -426,6 +531,9 @@ const projectTabs = computed<TabItem[]>(() => [
           <li v-for="conflict in report.conflicts" :key="conflict" class="break-words">{{ conflict }}</li>
         </ul>
       </div>
+      <Button v-if="needsRetry" size="sm" variant="outline" class="mt-2" :disabled="busy" @click="resync">
+        {{ t("projects.retrySync") }}
+      </Button>
     </div>
 
     <!-- Tabs Container -->
@@ -491,6 +599,7 @@ const projectTabs = computed<TabItem[]>(() => [
               variant="secondary"
               size="sm"
               class="w-full sm:w-auto"
+              :disabled="busy"
               @click="resync"
             >
               <template #icon>
@@ -501,7 +610,7 @@ const projectTabs = computed<TabItem[]>(() => [
             <Button
               variant="outline"
               size="sm"
-              :disabled="gitignoreDone"
+              :disabled="gitignoreDone || busy"
               class="w-full sm:w-auto"
               @click="gitignore"
             >
@@ -526,7 +635,7 @@ const projectTabs = computed<TabItem[]>(() => [
           :key="project.id"
           :mode="project.skill_install_mode"
           :path-exists="project.path_exists"
-          :saving="savingMode"
+          :saving="savingMode || pendingLinks.size > 0"
           @apply="applyInstallMode"
         />
       </section>
@@ -548,6 +657,20 @@ const projectTabs = computed<TabItem[]>(() => [
             <Badge variant="neutral" class="px-1.5 py-0 text-[10px]">
               {{ skills.length }} total
             </Badge>
+            <span aria-live="polite" class="ml-auto flex items-center gap-1.5 text-xs text-slate-400">
+              <template v-if="pending?.syncing">
+                <RefreshCw class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                {{ t("projects.syncingFiles") }}
+              </template>
+              <template v-else-if="pending && !pending.error">
+                <span class="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                {{ t("projects.syncWaiting") }}
+              </template>
+              <template v-else-if="completed">
+                <CheckCircle2 class="h-3.5 w-3.5 text-emerald-400" />
+                {{ t("projects.syncComplete") }}
+              </template>
+            </span>
           </div>
 
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -559,12 +682,12 @@ const projectTabs = computed<TabItem[]>(() => [
                   <span>{{ t("projects.attached") }}</span>
                 </h3>
                 <Badge variant="info" class="px-1.5 py-0 text-[10px]">
-                  {{ project.skill_ids.length }}
+                  {{ attachedSkillIds.size }}
                 </Badge>
               </div>
 
               <p
-                v-if="project.skill_ids.length === 0"
+                v-if="attachedSkillIds.size === 0"
                 class="py-4 text-center text-xs italic text-slate-500"
               >
                 {{ t("common.empty") }}
@@ -572,10 +695,11 @@ const projectTabs = computed<TabItem[]>(() => [
 
               <div v-else class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
                 <button
-                  v-for="skill in filteredSkills.filter((s) => project!.skill_ids.includes(s.id))"
+                  v-for="skill in attachedSkills"
                   :key="skill.id"
                   type="button"
                   class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 text-left text-xs font-medium text-sky-300 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+                  :disabled="pendingOperation !== null || pendingLinks.has(skill.id)"
                   @click="toggleSkill(skill.id)"
                 >
                   <span class="mr-2 min-w-0 flex-1">
@@ -634,7 +758,7 @@ const projectTabs = computed<TabItem[]>(() => [
                 class="py-4 text-center text-xs italic text-slate-500"
               >
                 {{
-                  skills.every((skill) => project!.skill_ids.includes(skill.id))
+                  skills.every((skill) => attachedSkillIds.has(skill.id))
                     ? t("presets.allAdded")
                     : t("install.noResults")
                 }}
@@ -646,6 +770,7 @@ const projectTabs = computed<TabItem[]>(() => [
                   :key="skill.id"
                   type="button"
                   class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/60 p-2 text-left text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-800/60 hover:text-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70"
+                  :disabled="pendingOperation !== null || pendingLinks.has(skill.id)"
                   @click="toggleSkill(skill.id)"
                 >
                   <span class="mr-2 min-w-0 flex-1">
@@ -721,7 +846,7 @@ const projectTabs = computed<TabItem[]>(() => [
                 v-for="agent in agents"
                 :key="agent.id"
                 type="button"
-                :disabled="agent.global_enabled"
+                :disabled="agent.global_enabled || busy"
                 :title="agent.global_enabled ? t('agents.globalEnabledHint') : agent.target_dir"
                 :class="[
                   'flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70',
@@ -778,6 +903,7 @@ const projectTabs = computed<TabItem[]>(() => [
                   ? 'bg-slate-900/40 border-dashed border-sky-500/60 text-slate-300 hover:bg-slate-800/60 hover:text-slate-100 hover:border-sky-400'
                   : 'bg-slate-900/40 border-slate-800 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 hover:border-slate-700',
             ]"
+            :disabled="busy"
             :title="
               !project.preset_ids.includes(p.id) && inheritedPresetMap.has(p.id)
                 ? t('projects.presetInheritedFrom', {

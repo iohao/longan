@@ -141,6 +141,12 @@ pub fn init_db(conn: &Connection) -> AppResult<()> {
             UNIQUE (project_id, skill_id)
         );
 
+        CREATE TABLE IF NOT EXISTS pending_project_syncs (
+            job_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+            error TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS managed_skill_copies (
             project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             relative_path TEXT NOT NULL,
